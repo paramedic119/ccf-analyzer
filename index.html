@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>CCF自動計算アプリ - 救急隊員訓練用</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@400;700&display=swap" rel="stylesheet">
+    
+    <!-- Libraries (CDN) -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
+
+    <link rel="stylesheet" href="./style.css">
+  </head>
+  <body>
+    <div id="app">
+      <!-- 導入画面 -->
+      <section id="screen-intro" class="screen active">
+        <div class="content">
+          <h1>CCF自動計算アプリ</h1>
+          <div class="subtitle">救急隊員・プロフェッショナル向け</div>
+          <div class="card shadow">
+            <p>訓練動画や実技から、胸骨圧迫の継続指標である<strong>CCF (Chest Compression Fraction)</strong>を自動算出します。</p>
+            <p style="margin-top: 0.8rem; font-size: 0.85rem; color: var(--text-muted);">
+              最初の圧迫開始から計測を開始し、1.5秒以上の中断を検知します。
+            </p>
+          </div>
+          <button id="btn-to-guide" class="btn-primary">カメラで計測を開始</button>
+          <button id="btn-upload-trigger" class="btn-secondary">動画ファイルを解析</button>
+          <input type="file" id="input-video-file" accept="video/*" class="hidden">
+        </div>
+      </section>
+
+      <!-- ガイド画面 -->
+      <section id="screen-guide" class="screen">
+        <div class="content">
+          <h2 style="margin-bottom:1rem;">解析のポイント</h2>
+          <div class="guide-steps">
+            <div class="step">
+              <div class="step-number">1</div>
+              <p>傷病者（マネキン）の<strong>真横</strong>にカメラを設置してください。</p>
+            </div>
+            <div class="step">
+              <div class="step-number">2</div>
+              <p>圧迫者の上半身とマネキンが画面に収まるようにします。</p>
+            </div>
+            <div class="step warning">
+              <div class="step-number">3</div>
+              <p>垂直判定のため、カメラは地面に対して水平に設置してください。</p>
+            </div>
+          </div>
+          <button id="btn-to-measure" class="btn-primary">準備完了</button>
+          <button id="btn-back-to-intro" class="btn-secondary">戻る</button>
+        </div>
+      </section>
+
+      <!-- 計測画面 -->
+      <section id="screen-measure" class="screen full-screen">
+        <div class="camera-container">
+          <video id="input-video" playsinline muted style="display:none;"></video>
+          <canvas id="output-canvas"></canvas>
+          
+          <!-- リアルタイム統計情報 -->
+          <div id="ccf-realtime-panel">
+            <div class="stat-item main">
+              <span class="label">CCF</span>
+              <span id="display-ccf">--%</span>
+            </div>
+            <div class="stat-row">
+              <div class="stat-item">
+                <span class="label">中断時間</span>
+                <span id="display-pause-time">0.0s</span>
+              </div>
+              <div class="stat-item">
+                <span class="label">中断回数</span>
+                <span id="display-pause-count">0回</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="status-overlay">
+            <div id="countdown" class="hidden">3</div>
+            <div id="timer" class="hidden">00:00</div>
+            <div id="current-bpm-display" class="hidden">-- BPM</div>
+            
+            <!-- 水平器 -->
+            <div id="level-container">
+              <div id="level-line"></div>
+              <div id="level-center"></div>
+              <div class="level-text">水平を維持</div>
+            </div>
+            <div id="processing-overlay" class="hidden">解析中...</div>
+          </div>
+        </div>
+        <div class="measure-controls">
+          <p id="instruction-text" style="text-align:center; margin-bottom: 0.6rem; font-size: 0.85rem; color: var(--text-muted);">
+            圧迫を開始すると計測がスタートします
+          </p>
+          <div class="button-group-horizontal">
+            <button id="btn-start" class="btn-primary">計測待機</button>
+            <button id="btn-stop" class="btn-danger hidden">解析終了</button>
+            <button id="btn-switch-camera" class="btn-secondary">切替</button>
+            <button id="btn-back-to-intro-from-measure" class="btn-secondary">戻る</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 結果画面 -->
+      <section id="screen-result" class="screen">
+        <div class="content">
+          <h2>解析結果レポート</h2>
+          <div id="result-score" class="score-display">
+            <div class="ccf-large">
+              <span id="final-ccf">0</span><span class="unit">%</span>
+            </div>
+            <p class="rank-text" id="final-rank-text">解析完了</p>
+          </div>
+
+          <div class="evaluation-details card shadow">
+            <div class="eval-item">
+              <span class="label">合計中断時間</span>
+              <span id="res-total-pause-time">0.0秒</span>
+            </div>
+            <div class="eval-item">
+              <span class="label">中断回数</span>
+              <span id="res-pause-count">0回</span>
+            </div>
+            <div class="eval-item">
+              <span class="label">平均BPM</span>
+              <span id="res-avg-bpm">--</span>
+            </div>
+            <div class="eval-item">
+              <span class="label">垂直保持度</span>
+              <span id="res-vertical-score">--%</span>
+            </div>
+          </div>
+
+          <div id="posture-check-container" class="card shadow hidden" style="padding: 0; overflow: hidden; position: relative;">
+            <canvas id="posture-canvas" style="width: 100%; display: block;"></canvas>
+            <div style="position: absolute; bottom: 0; left: 0; right: 0; background: rgba(0,0,0,0.6); padding: 0.4rem; font-size: 0.75rem; text-align: center;">
+              代表的な圧迫姿勢
+            </div>
+          </div>
+
+          <div class="advice-card shadow">
+            <h3 style="margin-bottom:0.4rem; font-size:0.95rem;">デブリーフィング</h3>
+            <p id="advice-text" style="font-size:0.85rem;">解析データを基にしたフィードバックが表示されます。</p>
+          </div>
+          <button id="btn-retry" class="btn-primary">新しい計測を開始</button>
+          <button id="btn-back-to-intro-final" class="btn-secondary">トップに戻る</button>
+        </div>
+      </section>
+    </div>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
