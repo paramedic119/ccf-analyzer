@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 
 export default defineConfig({
-  base: './', // GitHub Pages用
+  base: '/ccf-analyzer/', // リポジトリ名に合わせる
   build: {
     outDir: 'dist',
   }
