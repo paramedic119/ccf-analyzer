@@ -174,9 +174,22 @@ function onResults(results) {
   canvasCtx.restore();
 }
 
+// 左右ランドマークの visibility 重み付き中点を返す。
+// 両側が見えていれば中央寄り、片側が遮蔽されていれば見えている側に寄る。
+function weightedMidpoint(a, b) {
+  const wa = a.visibility ?? 1;
+  const wb = b.visibility ?? 1;
+  const total = wa + wb;
+  if (total === 0) return { x: a.x, y: a.y };
+  return {
+    x: (a.x * wa + b.x * wb) / total,
+    y: (a.y * wa + b.y * wb) / total,
+  };
+}
+
 function analyzePose(landmarks, width, height, image) {
-  const shoulder = landmarks[11].visibility > landmarks[12].visibility ? landmarks[11] : landmarks[12];
-  const wrist = landmarks[15].visibility > landmarks[16].visibility ? landmarks[15] : landmarks[16];
+  const shoulder = weightedMidpoint(landmarks[11], landmarks[12]);
+  const wrist = weightedMidpoint(landmarks[15], landmarks[16]);
 
   // スムージング
   if (smoothedShoulder.x === 0) {
