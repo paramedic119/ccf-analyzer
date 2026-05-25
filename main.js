@@ -8,6 +8,8 @@ const VERTICAL_ANGLE_THRESHOLD = 20;
 const MIN_PEAK_INTERVAL = 400; // 150BPM相当
 const PAUSE_THRESHOLD_MS = 1500; // 1.5秒空いたら中断
 const SMOOTHING_FACTOR = 0.4;
+const DIFF_THRESHOLD = 0.003;             // Y差分の有意閾値
+const DIRECTION_CONFIRM_FRAMES = 3;       // 方向確定に必要な連続フレーム数
 
 // --- 状態管理 (計測ごとにリセット) ---
 let isMeasuring = false;
@@ -32,7 +34,10 @@ let maxWristY = 0;
 
 // 解析一時変数
 let lastY = 0;
-let yDirection = 0;
+let yDirection = 0;             // 1=下降確定中, -1=上昇確定中, 0=未確定
+let descentStreak = 0;          // 連続下降フレーム数
+let ascentStreak = 0;           // 連続上昇フレーム数
+let descentDeepest = null;      // 下降中に到達した最深点 {y, now, angle}
 let smoothedShoulder = { x: 0, y: 0 };
 let smoothedWrist = { x: 0, y: 0 };
 
@@ -77,6 +82,9 @@ function resetAnalysisData() {
   
   lastY = 0;
   yDirection = 0;
+  descentStreak = 0;
+  ascentStreak = 0;
+  descentDeepest = null;
   smoothedShoulder = { x: 0, y: 0 };
   smoothedWrist = { x: 0, y: 0 };
 }
@@ -187,16 +195,39 @@ function analyzePose(landmarks, width, height, image) {
   
   const now = isUploadedVideo ? videoElement.currentTime * 1000 : performance.now();
 
-  // リズム判定（手首のY座標ピーク）
+  // リズム判定: ヒステリシス付き状態マシンで手首Yのピークを検出
   const currentY = smoothedWrist.y;
   if (lastY !== 0) {
     const diff = currentY - lastY;
-    if (diff > 0.003 && yDirection !== 1) yDirection = 1; // 押し込み開始
-    else if (diff < -0.003 && yDirection !== -1) {
-      yDirection = -1; // ピーク（最深部）
-      
-      handlePeakDetected(now, angle, currentY, width, height, image, landmarks);
+
+    if (diff > DIFF_THRESHOLD) {
+      // 下降フレーム
+      descentStreak++;
+      ascentStreak = 0;
+      if (descentStreak >= DIRECTION_CONFIRM_FRAMES) yDirection = 1;
+      // 下降確定中は最深点（時刻・角度・Y）を追跡
+      if (yDirection === 1 && (!descentDeepest || currentY > descentDeepest.y)) {
+        descentDeepest = { y: currentY, now, angle };
+      }
+    } else if (diff < -DIFF_THRESHOLD) {
+      // 上昇フレーム
+      ascentStreak++;
+      descentStreak = 0;
+      if (ascentStreak >= DIRECTION_CONFIRM_FRAMES && yDirection === 1) {
+        yDirection = -1;
+        // 蓄積した最深点をピークとして確定
+        if (descentDeepest) {
+          handlePeakDetected(
+            descentDeepest.now,
+            descentDeepest.angle,
+            descentDeepest.y,
+            width, height, image, landmarks
+          );
+          descentDeepest = null;
+        }
+      }
     }
+    // |diff| < DIFF_THRESHOLD: ストリーク維持（微小ジッターで方向リセットしない）
   }
   lastY = currentY;
 
