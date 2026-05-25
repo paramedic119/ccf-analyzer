@@ -18,10 +18,9 @@ let currentFacingMode = 'user';
 let isTrackingStarted = false; // 最初の圧迫でtrue
 let startTime = 0;             // 最初の圧迫の時間
 let lastPeakTime = 0;          // 最後にピークを検知した時間
-let totalPauseTime = 0;        // 合計中断時間(ms)
+let peakTimes = [];            // 全ピーク時刻の履歴
 let pauseCount = 0;            // 中断回数
 let isCurrentlyPaused = false; // 現在中断中か
-let totalCompressionTime = 0;  // 合計圧迫実施時間(ms)
 
 // 統計用
 let bpmList = [];
@@ -65,10 +64,9 @@ function resetAnalysisData() {
   isTrackingStarted = false;
   startTime = 0;
   lastPeakTime = 0;
-  totalPauseTime = 0;
+  peakTimes = [];
   pauseCount = 0;
   isCurrentlyPaused = false;
-  totalCompressionTime = 0;
   
   bpmList = [];
   resultsHistory = [];
@@ -213,12 +211,15 @@ function handlePeakDetected(now, angle, currentY, width, height, image, landmark
     isTrackingStarted = true;
     startTime = now;
     lastPeakTime = now;
+    peakTimes.push(now);
     log("First compression detected! Tracking started.");
     return;
   }
 
   const interval = now - lastPeakTime;
   if (interval > MIN_PEAK_INTERVAL) {
+    peakTimes.push(now);
+
     // リズム統計
     const bpm = 60000 / interval;
     if (bpm > 40 && bpm < 220) {
@@ -231,12 +232,10 @@ function handlePeakDetected(now, angle, currentY, width, height, image, landmark
     if (angle <= VERTICAL_ANGLE_THRESHOLD) verticalSuccessCount++;
     resultsHistory.push({ angle, time: now });
 
-    // 中断からの復帰チェック
+    // 中断からの復帰チェック（フラグのリセットのみ。中断時間は履歴から算出）
     if (isCurrentlyPaused) {
-      const pauseDuration = now - lastPeakTime;
-      totalPauseTime += pauseDuration;
       isCurrentlyPaused = false;
-      log(`Resumed from pause. Pause duration: ${pauseDuration}ms, Total pause: ${totalPauseTime}ms`);
+      log(`Resumed from pause after ${interval}ms.`);
     }
 
     // 最深部フレーム保存
@@ -254,7 +253,6 @@ function handlePeakDetected(now, angle, currentY, width, height, image, landmark
 
 function updateCCFRealtime(now) {
   const timeSinceLastPeak = now - lastPeakTime;
-  const elapsedFromStart = now - startTime;
 
   if (timeSinceLastPeak > PAUSE_THRESHOLD_MS) {
     if (!isCurrentlyPaused) {
@@ -262,13 +260,7 @@ function updateCCFRealtime(now) {
       pauseCount++;
       log(`Pause detected! Count: ${pauseCount}`);
     }
-    // 中断時間を加算（前回のフレームからの差分を足すのが理想だが、簡易的に計算）
-    // 実際には「中断開始」からの累積を出す
   }
-
-  // 合計中断時間の正確な計算
-  // 今回のフレームでの「圧迫中」か「中断中」かを判定して累積する
-  // 簡略化：totalPauseTimeは結果表示時に一括計算も可能だが、リアルタイム性を出す
 }
 
 // リアルタイム更新用タイマー（毎秒実行）
@@ -279,19 +271,10 @@ function startUIUpdate() {
     
     const now = isUploadedVideo ? videoElement.currentTime * 1000 : performance.now();
     const elapsedTotal = now - startTime;
-    
-    // 中断時間の計算: 1.5秒以上空いている期間の合計
-    // (ここでは簡易ロジックで表示用データを更新)
-    let currentPauseDuration = 0;
-    if (now - lastPeakTime > PAUSE_THRESHOLD_MS) {
-      currentPauseDuration = (now - lastPeakTime);
-    }
-    
-    // 仮のCCF計算 (実際の中断時間を引く)
-    // 本来は全ての履歴から中断区間を合計する
+
     const effectivePauseTime = calculateTotalPause(now);
     const activeTime = elapsedTotal - effectivePauseTime;
-    const ccf = Math.max(0, Math.min(100, (activeTime / elapsedTotal) * 100));
+    const ccf = elapsedTotal > 0 ? Math.max(0, Math.min(100, (activeTime / elapsedTotal) * 100)) : 0;
 
     if (displayCCF) displayCCF.innerText = `${Math.round(ccf)}%`;
     if (displayPauseTime) displayPauseTime.innerText = `${(effectivePauseTime / 1000).toFixed(1)}s`;
@@ -307,13 +290,18 @@ function startUIUpdate() {
 }
 
 function calculateTotalPause(currentTime) {
-  // 1.5秒以上のギャップを合計する
-  // 履歴（bpmListの取得タイミング等）から計算するのが正確
-  // ここでは簡易的に、現在の累積中断時間を計算する
+  // ピーク履歴を走査し、1.5秒超のギャップを合計する
   let total = 0;
-  // 過去のピーク間隔から1.5秒超えを抽出して集計するロジックが必要
-  // 実装を簡略化するため、ピークが打たれるたびに「中断」を確定させる方式にする
-  return totalPauseTime + (currentTime - lastPeakTime > PAUSE_THRESHOLD_MS ? (currentTime - lastPeakTime) : 0);
+  for (let i = 1; i < peakTimes.length; i++) {
+    const gap = peakTimes[i] - peakTimes[i - 1];
+    if (gap > PAUSE_THRESHOLD_MS) total += gap;
+  }
+  // 末尾：最後のピークから現在までの未確定ギャップも、1.5秒超なら加算
+  if (peakTimes.length > 0) {
+    const tailGap = currentTime - peakTimes[peakTimes.length - 1];
+    if (tailGap > PAUSE_THRESHOLD_MS) total += tailGap;
+  }
+  return total;
 }
 
 // --- 4. 計測フロー ---
@@ -361,7 +349,7 @@ function calculateFinalResults() {
   // 最終的な中断時間の集計
   const finalPauseTime = calculateTotalPause(now);
   const activeTime = elapsedTotal - finalPauseTime;
-  const ccf = Math.round((activeTime / elapsedTotal) * 100);
+  const ccf = elapsedTotal > 0 ? Math.round((activeTime / elapsedTotal) * 100) : 0;
 
   document.getElementById('final-ccf').innerText = ccf;
   document.getElementById('res-total-pause-time').innerText = `${(finalPauseTime / 1000).toFixed(1)}秒`;
